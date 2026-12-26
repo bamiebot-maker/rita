@@ -29,8 +29,8 @@ export interface SlopMetrics {
   deletions: number;
   changedFiles: number;
   hasTestChanges: boolean;
-  slopScore: number; // 0 = clean, 100 = extreme AI-slop / bot farming risk
-  riskScore: number; // 0 = safe, 100 = critical security threat
+  slopScore: number;
+  riskScore: number;
   signals: string[];
 }
 
@@ -46,7 +46,7 @@ export interface DefenseQuestion {
 export interface DefenseResult {
   submittedAt: string;
   passed: boolean;
-  score: number; // 0-100
+  score: number;
   elapsedSeconds: number;
   pasteAttempts: number;
   tabSwitches: number;
@@ -67,8 +67,16 @@ export interface MergePassport {
   githubCommentMarkdown: string;
 }
 
+export interface PrFileSummary {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
 export interface PrAudit {
   id: string;
+  ownerUserId: string | null;
   prUrl: string;
   repository: string;
   prNumber: number;
@@ -80,6 +88,7 @@ export interface PrAudit {
   lane: AuditLane;
   laneReason: string;
   findings: ForensicFinding[];
+  files: PrFileSummary[];
   slopMetrics: SlopMetrics;
   defenseQuestions: DefenseQuestion[];
   defenseResult: DefenseResult | null;
@@ -87,6 +96,24 @@ export interface PrAudit {
   githubGateComment: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'maintainer' | 'admin';
+  githubHandle: string | null;
+  defenseThreshold: number;
+  createdAt: string;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
 }
 
 export interface AirlockHealth {

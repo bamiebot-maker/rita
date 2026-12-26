@@ -1,17 +1,47 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { AirlockHealth, PrAudit } from '../shared/types.js';
-import { StripeLanding } from './components/StripeLanding.js';
-import { AirlockWorkspace } from './components/AirlockWorkspace.js';
+import type { AirlockHealth, AuthUser, PrAudit } from '../shared/types.js';
+import { FundableLanding } from './components/FundableLanding.js';
+import { AuthPage } from './components/AuthPage.js';
+import { SlothWorkspace } from './components/SlothWorkspace.js';
 
 export default function App() {
-  const [view, setView] = useState<'landing' | 'airlock'>('landing');
+  const [darkMode, setDarkMode] = useState(false);
+  const [path, setPath] = useState<string>(() => window.location.pathname || '/');
   const [prefillPrUrl, setPrefillPrUrl] = useState<string | undefined>(undefined);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [health, setHealth] = useState<AirlockHealth | null>(null);
   const [audits, setAudits] = useState<PrAudit[]>([]);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+  }, [darkMode]);
+
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname || '/');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const navigate = useCallback((nextPath: string, prUrl?: string) => {
+    if (prUrl !== undefined) setPrefillPrUrl(prUrl);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setPath(nextPath);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const fetchData = useCallback(async () => {
     try {
-      const [hRes, aRes] = await Promise.all([fetch('/api/health'), fetch('/api/audits')]);
+      const [meRes, hRes, aRes] = await Promise.all([
+        fetch('/api/auth/me', { credentials: 'include' }),
+        fetch('/api/health'),
+        fetch('/api/audits'),
+      ]);
+      if (meRes.ok) {
+        const d = (await meRes.json()) as { user: AuthUser | null };
+        setUser(d.user);
+      }
       if (hRes.ok) setHealth((await hRes.json()) as AirlockHealth);
       if (aRes.ok) {
         const data = (await aRes.json()) as { audits: PrAudit[] };
@@ -26,24 +56,37 @@ export default function App() {
     void fetchData();
   }, [fetchData]);
 
-  const handleOpenAirlock = (prUrl?: string) => {
-    setPrefillPrUrl(prUrl);
-    setView('airlock');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  if (path === '/login') {
+    return <AuthPage mode="login" onAuthSuccess={setUser} onNavigate={navigate} />;
+  }
 
-  if (view === 'landing') {
-    return <StripeLanding onOpenAirlock={handleOpenAirlock} health={health} />;
+  if (path === '/signup') {
+    return <AuthPage mode="signup" onAuthSuccess={setUser} onNavigate={navigate} />;
+  }
+
+  if (path.startsWith('/app')) {
+    return (
+      <SlothWorkspace
+        currentPath={path}
+        onNavigate={navigate}
+        user={user}
+        onUserChange={setUser}
+        health={health}
+        audits={audits}
+        setAudits={setAudits}
+        onRefresh={fetchData}
+        initialPrUrl={prefillPrUrl}
+      />
+    );
   }
 
   return (
-    <AirlockWorkspace
-      onBackToLanding={() => setView('landing')}
+    <FundableLanding
+      onNavigate={navigate}
       health={health}
-      audits={audits}
-      setAudits={setAudits}
-      onRefresh={fetchData}
-      initialPrUrl={prefillPrUrl}
+      user={user}
+      darkMode={darkMode}
+      onToggleDarkMode={() => setDarkMode((d) => !d)}
     />
   );
 }

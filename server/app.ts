@@ -1,10 +1,36 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
 import { z } from 'zod';
-import { getAudit, listAudits, nextAuditId, saveAudit } from './db.js';
+import {
+  createUserRow,
+  deleteApiKeyForUser,
+  deleteSession,
+  findUserByEmail,
+  getAudit,
+  listApiKeysForUser,
+  listAudits,
+  nextAuditId,
+  saveApiKey,
+  saveAudit,
+  saveSession,
+  toPublicUser,
+  updateUserSettings,
+} from './db.js';
+import {
+  clearSessionCookie,
+  generateApiKey,
+  generateSessionToken,
+  hashPassword,
+  hashToken,
+  parseCookieToken,
+  resolveRequestUser,
+  setSessionCookie,
+  verifyPassword,
+} from './auth.js';
 import { fetchGitHubPr, parseGitHubPrUrl } from './github.js';
 import { runPrForensics } from './forensics.js';
 import {
@@ -16,9 +42,30 @@ import {
 } from './defense.js';
 import type { AirlockHealth, AuditLane, PrAudit } from '../shared/types.js';
 
+const RegisterSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.string().trim().email().max(120),
+  password: z.string().min(8).max(128),
+  githubHandle: z.string().trim().max(40).optional(),
+});
+
+const LoginSchema = z.object({
+  email: z.string().trim().email(),
+  password: z.string().min(1),
+});
+
+const SettingsSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  githubHandle: z.string().trim().max(40).nullable().optional(),
+  defenseThreshold: z.number().int().min(40).max(95).optional(),
+});
+
+const CreateKeySchema = z.object({
+  name: z.string().trim().min(2).max(60),
+});
+
 const CreateAuditSchema = z.object({
   prUrl: z.string().url(),
-  /** Optional synthetic diff injection ONLY for live red-team security demonstrations */
   redTeamPatchOverride: z.string().max(12000).optional(),
 });
 
@@ -31,9 +78,10 @@ const SubmitDefenseSchema = z.object({
 
 export function createRitaApp() {
   const app = express();
-  app.use(cors());
+  app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '2mb' }));
 
+  // HEALTH
   app.get('/api/health', (_req, res) => {
     const all = listAudits();
     const health: AirlockHealth = {
@@ -55,6 +103,137 @@ export function createRitaApp() {
     res.json(health);
   });
 
+  // REAL AUTH ROUTES
+  app.post('/api/auth/register', (req, res) => {
+    const parsed = RegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide name, valid email, and password (8+ chars).' });
+      return;
+    }
+
+    const existing = findUserByEmail(parsed.data.email);
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+      return;
+    }
+
+    const { hash, salt } = hashPassword(parsed.data.password);
+    const id = `usr_${crypto.randomBytes(8).toString('hex')}`;
+    const now = new Date().toISOString();
+
+    createUserRow({
+      id,
+      name: parsed.data.name,
+      email: parsed.data.email.toLowerCase(),
+      password_hash: hash,
+      password_salt: salt,
+      role: 'maintainer',
+      github_handle: parsed.data.githubHandle?.replace(/^@/, '') || null,
+      defense_threshold: 65,
+      created_at: now,
+    });
+
+    const session = generateSessionToken();
+    saveSession(session.tokenHash, id, session.expiresAt);
+    setSessionCookie(res, session.rawToken);
+
+    const created = findUserByEmail(parsed.data.email)!;
+    res.status(201).json({ user: toPublicUser(created) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const parsed = LoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please enter a valid email and password.' });
+      return;
+    }
+
+    const row = findUserByEmail(parsed.data.email);
+    if (!row || !verifyPassword(parsed.data.password, row.password_hash, row.password_salt)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const session = generateSessionToken();
+    saveSession(session.tokenHash, row.id, session.expiresAt);
+    setSessionCookie(res, session.rawToken);
+    res.json({ user: toPublicUser(row) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const raw = parseCookieToken(req);
+    if (raw) deleteSession(hashToken(raw));
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = resolveRequestUser(req);
+    res.json({ user });
+  });
+
+  app.patch('/api/settings', (req, res) => {
+    const user = resolveRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in to update workspace settings.' });
+      return;
+    }
+    const parsed = SettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid settings payload.' });
+      return;
+    }
+    const updated = updateUserSettings(user.id, parsed.data);
+    res.json({ user: updated });
+  });
+
+  // DEVELOPER API KEYS (Real SHA-256 hashed keys)
+  app.get('/api/keys', (req, res) => {
+    const user = resolveRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in to manage API keys.' });
+      return;
+    }
+    res.json({ keys: listApiKeysForUser(user.id) });
+  });
+
+  app.post('/api/keys', (req, res) => {
+    const user = resolveRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in to create an API key.' });
+      return;
+    }
+    const parsed = CreateKeySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Provide a descriptive key name (2-60 chars).' });
+      return;
+    }
+    const generated = generateApiKey();
+    const record = saveApiKey({
+      id: `key_${crypto.randomBytes(6).toString('hex')}`,
+      userId: user.id,
+      name: parsed.data.name,
+      prefix: generated.prefix,
+      keyHash: generated.keyHash,
+    });
+    res.status(201).json({ key: record, secretOnce: generated.rawKey });
+  });
+
+  app.delete('/api/keys/:id', (req, res) => {
+    const user = resolveRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in to revoke API keys.' });
+      return;
+    }
+    const removed = deleteApiKeyForUser(req.params.id, user.id);
+    if (!removed) {
+      res.status(404).json({ error: 'API key not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // PR AUDITS & DEFENSE
   app.get('/api/audits', (_req, res) => {
     res.json({ audits: listAudits() });
   });
@@ -76,6 +255,7 @@ export function createRitaApp() {
     }
 
     try {
+      const user = resolveRequestUser(req);
       const parsedUrl = parseGitHubPrUrl(parsedBody.data.prUrl);
       const prData = await fetchGitHubPr(parsedUrl);
 
@@ -113,6 +293,7 @@ export function createRitaApp() {
       const now = new Date().toISOString();
       const audit: PrAudit = {
         id: nextAuditId(),
+        ownerUserId: user?.id ?? null,
         prUrl: prData.canonicalUrl,
         repository: prData.repository,
         prNumber: prData.prNumber,
@@ -124,6 +305,12 @@ export function createRitaApp() {
         lane,
         laneReason,
         findings,
+        files: prData.files.map((f) => ({
+          filename: f.filename,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+        })),
         slopMetrics,
         defenseQuestions,
         defenseResult: null,
@@ -159,7 +346,8 @@ export function createRitaApp() {
     const hasCritical = audit.findings.some((f) => f.severity === 'CRITICAL');
     if (hasCritical) {
       res.status(409).json({
-        error: 'This PR is quarantined due to critical Trojan/security findings and cannot receive a Merge Passport.',
+        error:
+          'This PR is quarantined due to critical Trojan/security findings and cannot receive a Merge Passport.',
       });
       return;
     }
@@ -206,7 +394,7 @@ export function createRitaApp() {
     });
   });
 
-  // Serve built frontend in production (Express 5 compatible SPA fallback)
+  // Serve built frontend in production (Express 5 compatible SPA fallback for /app/*, /login, /signup)
   const distWebDir = path.resolve(process.cwd(), 'dist', 'web');
   if (fs.existsSync(distWebDir)) {
     app.use(express.static(distWebDir));

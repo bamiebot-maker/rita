@@ -6,6 +6,7 @@ import {
   generateDefenseQuestions,
   issueMergePassport,
 } from '../server/defense.js';
+import { generateApiKey, hashPassword, verifyPassword } from '../server/auth.js';
 import type { PrAudit } from '../shared/types.js';
 
 const basePr: GitHubPrData = {
@@ -124,6 +125,7 @@ describe('Proof-of-Understanding Defense & SHA-256 Merge Passport', () => {
 
     const mockAudit: PrAudit = {
       id: 'RITA-001',
+      ownerUserId: null,
       prUrl: basePr.canonicalUrl,
       repository: basePr.repository,
       prNumber: basePr.prNumber,
@@ -135,6 +137,12 @@ describe('Proof-of-Understanding Defense & SHA-256 Merge Passport', () => {
       lane: 'READY_TO_MERGE',
       laneReason: 'Passed',
       findings: [],
+      files: basePr.files.map((f) => ({
+        filename: f.filename,
+        status: f.status,
+        additions: f.additions,
+        deletions: f.deletions,
+      })),
       slopMetrics: runPrForensics(basePr).slopMetrics,
       defenseQuestions: questions,
       defenseResult: result,
@@ -166,5 +174,17 @@ describe('Proof-of-Understanding Defense & SHA-256 Merge Passport', () => {
 
     expect(result.passed).toBe(false);
     expect(result.feedback).toContain('copy-paste');
+  });
+});
+
+describe('Production Auth & Scoped API Keys', () => {
+  it('hashes and verifies passwords with scrypt + per-user salt and mints rita_live_ keys', () => {
+    const { hash, salt } = hashPassword('SuperSecure2026!');
+    expect(verifyPassword('SuperSecure2026!', hash, salt)).toBe(true);
+    expect(verifyPassword('WrongPassword!', hash, salt)).toBe(false);
+
+    const apiKey = generateApiKey();
+    expect(apiKey.rawKey).toMatch(/^rita_live_[a-f0-9]{48}$/);
+    expect(apiKey.keyHash).toHaveLength(64);
   });
 });
