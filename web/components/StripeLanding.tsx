@@ -24,9 +24,9 @@ const CODE_SNIPPETS = [
   {
     id: 'audit',
     label: 'POST /api/audits',
-    code: `curl -X POST https://rita-airlock.vercel.app/api/audits \\
+    code: `curl -X POST https://rita-mocha.vercel.app/api/audits \\
   -H "Content-Type: application/json" \\
-  -d '{ "prUrl": "https://github.com/vercel/ms/pull/184" }'
+  -d '{ "prUrl": "https://github.com/vercel/ms/pull/314" }'
 
 # Response:
 # {
