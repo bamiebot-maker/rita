@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Lock, Mail, User } from 'lucide-react';
 import type { AuthUser } from '../../shared/types.js';
 
 interface AuthPageProps {
@@ -14,7 +14,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onAuthSuccess, onNavig
   const [password, setPassword] = useState('');
   const [githubHandle, setGithubHandle] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+
+  const urlError = new URLSearchParams(window.location.search).get('error');
+  const [error, setError] = useState<string | null>(
+    urlError ? `GitHub sign-in error (${urlError.replace(/_/g, ' ')}). Please try again.` : null
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,7 +63,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onAuthSuccess, onNavig
         </button>
       </div>
 
-      <div className="max-w-md w-full mx-auto my-8 rounded-3xl bg-white border border-teal-900/10 shadow-xl p-7 sm:p-9 space-y-6">
+      <div className="max-w-md w-full mx-auto my-8 rounded-3xl bg-white border border-teal-900/10 shadow-xl p-7 sm:p-9 space-y-5">
         <div className="flex items-center gap-3">
           <img src="/rita-logo.png" alt="Rita" className="w-10 h-10 object-contain" />
           <div>
@@ -67,11 +71,28 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onAuthSuccess, onNavig
               {mode === 'signup' ? 'Create Maintainer Account' : 'Sign in to Rita Airlock'}
             </h1>
             <p className="text-xs text-[#3F5C61]">
-              {mode === 'signup'
-                ? 'Manage PR security gates, API keys, and Merge Passports.'
-                : 'Access your repositories, API keys, and audit history.'}
+              Authentication is required to access your Merge Airlock & Passports.
             </p>
           </div>
+        </div>
+
+        {/* PRIMARY: CONTINUE WITH GITHUB OAUTH */}
+        <a
+          href="/api/auth/github"
+          className="w-full inline-flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold shadow-md transition"
+        >
+          <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.16-.02-2.1-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+          </svg>
+          Continue with GitHub
+        </a>
+
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-slate-200" />
+          <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            or with email
+          </span>
+          <div className="flex-grow border-t border-slate-200" />
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -93,7 +114,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onAuthSuccess, onNavig
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1.5">Work or GitHub email</label>
+            <label className="block text-xs font-semibold mb-1.5">Email address</label>
             <div className="relative">
               <Mail className="w-4 h-4 text-[#0D9488] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -158,7 +179,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onAuthSuccess, onNavig
           </button>
         </form>
 
-        <div className="pt-4 border-t border-teal-900/10 flex flex-col gap-2 text-center text-xs text-[#3F5C61]">
+        <div className="pt-4 border-t border-teal-900/10 text-center text-xs text-[#3F5C61]">
           {mode === 'signup' ? (
             <p>
               Already have an account?{' '}
@@ -182,18 +203,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onAuthSuccess, onNavig
               </button>
             </p>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('/app')}
-            className="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-[#3F5C61] hover:text-[#0D9488] cursor-pointer"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" /> Or explore public PR scanning at /app
-          </button>
         </div>
       </div>
 
       <p className="text-center text-[11px] text-[#3F5C61]">
-        Passwords hashed with Node.js scrypt + per-user random salt · HttpOnly sessions
+        Neon Postgres persistence · GitHub OAuth + scrypt password hashing · HttpOnly sessions
       </p>
     </div>
   );

@@ -8,6 +8,7 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [path, setPath] = useState<string>(() => window.location.pathname || '/');
   const [prefillPrUrl, setPrefillPrUrl] = useState<string | undefined>(undefined);
+  const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [health, setHealth] = useState<AirlockHealth | null>(null);
   const [audits, setAudits] = useState<PrAudit[]>([]);
@@ -33,32 +34,32 @@ export default function App() {
 
   const fetchData = useCallback(async () => {
     try {
-      const [meRes, hRes, aRes] = await Promise.all([
+      const [meRes, hRes] = await Promise.all([
         fetch('/api/auth/me', { credentials: 'include' }),
         fetch('/api/health'),
-        fetch('/api/audits'),
       ]);
+
+      let activeUser: AuthUser | null = null;
       if (meRes.ok) {
         const d = (await meRes.json()) as { user: AuthUser | null };
+        activeUser = d.user;
         setUser(d.user);
       }
       if (hRes.ok) setHealth((await hRes.json()) as AirlockHealth);
-      if (aRes.ok) {
-        const data = (await aRes.json()) as { audits: PrAudit[] };
-        setAudits((prev) => {
-          const byId = new Map<string, PrAudit>();
-          for (const item of prev) byId.set(item.id, item);
-          for (const item of data.audits) {
-            const existing = byId.get(item.id);
-            if (!existing || item.updatedAt >= existing.updatedAt) {
-              byId.set(item.id, item);
-            }
-          }
-          return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        });
+
+      if (activeUser) {
+        const aRes = await fetch('/api/audits', { credentials: 'include' });
+        if (aRes.ok) {
+          const data = (await aRes.json()) as { audits: PrAudit[] };
+          setAudits(data.audits);
+        }
+      } else {
+        setAudits([]);
       }
     } catch {
       // handled gracefully
+    } finally {
+      setAuthChecked(true);
     }
   }, []);
 
@@ -66,15 +67,43 @@ export default function App() {
     void fetchData();
   }, [fetchData]);
 
+  // Strict auth guard: unauthenticated users cannot access /app/*
+  useEffect(() => {
+    if (authChecked && !user && path.startsWith('/app')) {
+      window.history.replaceState({}, '', '/login');
+      setPath('/login');
+    }
+  }, [authChecked, user, path]);
+
+  const handleAuthSuccess = (signedInUser: AuthUser) => {
+    setUser(signedInUser);
+    setAuthChecked(true);
+    void fetchData();
+  };
+
   if (path === '/login') {
-    return <AuthPage mode="login" onAuthSuccess={setUser} onNavigate={navigate} />;
+    return <AuthPage mode="login" onAuthSuccess={handleAuthSuccess} onNavigate={navigate} />;
   }
 
   if (path === '/signup') {
-    return <AuthPage mode="signup" onAuthSuccess={setUser} onNavigate={navigate} />;
+    return <AuthPage mode="signup" onAuthSuccess={handleAuthSuccess} onNavigate={navigate} />;
   }
 
   if (path.startsWith('/app')) {
+    if (!authChecked) {
+      return (
+        <div className="min-h-screen bg-[#F7FBF9] flex items-center justify-center">
+          <div className="flex flex-col items-center gap-3">
+            <img src="/rita-logo.png" alt="Rita" className="w-10 h-10 animate-pulse object-contain" />
+            <p className="text-xs font-mono text-[#0D9488]">Verifying maintainer session...</p>
+          </div>
+        </div>
+      );
+    }
+    if (!user) {
+      return <AuthPage mode="login" onAuthSuccess={handleAuthSuccess} onNavigate={navigate} />;
+    }
+
     return (
       <SlothWorkspace
         currentPath={path}
@@ -92,7 +121,13 @@ export default function App() {
 
   return (
     <FundableLanding
-      onNavigate={navigate}
+      onNavigate={(target, prUrl) => {
+        if (target.startsWith('/app') && !user) {
+          navigate('/login', prUrl);
+        } else {
+          navigate(target, prUrl);
+        }
+      }}
       health={health}
       user={user}
       darkMode={darkMode}

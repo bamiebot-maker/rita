@@ -578,64 +578,25 @@ export const SlothWorkspace: React.FC<SlothWorkspaceProps> = ({
             >
               <Settings className="w-3.5 h-3.5" />
             </button>
-            {user ? (
+            {user?.avatarUrl ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('/app/settings')}
+                className="w-8 h-8 rounded-full overflow-hidden border border-teal-200 cursor-pointer"
+              >
+                <img src={user.avatarUrl} alt={user.name} className="w-full h-full object-cover" />
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => onNavigate('/app/settings')}
                 className="w-8 h-8 rounded-full bg-teal-100 text-[#0F766E] font-bold text-xs flex items-center justify-center cursor-pointer"
               >
-                {user.name.slice(0, 2).toUpperCase()}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onNavigate('/login')}
-                className="px-3 py-1.5 rounded-full bg-slate-900 text-white text-xs font-semibold cursor-pointer"
-              >
-                Sign in
+                {(user?.name || 'R').slice(0, 2).toUpperCase()}
               </button>
             )}
           </div>
         </header>
-
-        {/* HORIZONTAL GITHUB-STYLE REPO SUB-TABS (Exact SlothUI) */}
-        <div className="border-b border-slate-200 px-4 sm:px-6 overflow-x-auto">
-          <div className="flex items-center gap-6 min-w-max">
-            {(
-              [
-                { id: 'home', path: '/app', label: 'Code & Airlock', icon: Code2, badge: null },
-                { id: 'pulls', path: '/app/pulls', label: 'Pull Requests', icon: GitPullRequest, badge: audits.length },
-                { id: 'security', path: '/app/security', label: 'Security', icon: Shield, badge: quarantinedCount },
-                { id: 'passports', path: '/app/passports', label: 'Passports', icon: Fingerprint, badge: readyCount },
-                { id: 'apis', path: '/app/apis', label: 'APIs', icon: KeyRound, badge: null },
-                { id: 'settings', path: '/app/settings', label: 'Insights & Settings', icon: BarChart3, badge: null },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = routeInfo.page === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onNavigate(tab.path)}
-                  className={`py-3 text-xs font-semibold inline-flex items-center gap-1.5 border-b-2 transition cursor-pointer ${
-                    active
-                      ? 'border-[#0D9488] text-[#0D9488]'
-                      : 'border-transparent text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
-                  {tab.badge !== null && tab.badge > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-teal-50 text-[#0D9488] text-[10px] font-bold">
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* MAIN PAGE BODY */}
         <main className="p-4 sm:p-6 max-w-6xl w-full mx-auto space-y-6">

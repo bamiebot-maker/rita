@@ -104,6 +104,8 @@ export interface AuthUser {
   email: string;
   role: 'maintainer' | 'admin';
   githubHandle: string | null;
+  avatarUrl: string | null;
+  hasGithubOAuth: boolean;
   defenseThreshold: number;
   createdAt: string;
 }
@@ -119,7 +121,9 @@ export interface ApiKeyRecord {
 export interface AirlockHealth {
   ok: boolean;
   service: string;
-  githubMode: 'token' | 'public-api';
+  databaseMode: 'neon-postgres' | 'sqlite';
+  githubMode: 'oauth-enabled' | 'token' | 'public-api';
+  githubOAuthEnabled: boolean;
   totals: {
     all: number;
     readyToMerge: number;

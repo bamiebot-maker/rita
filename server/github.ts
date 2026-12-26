@@ -55,19 +55,23 @@ export function parseGitHubPrUrl(rawUrl: string): ParsedPrUrl {
   };
 }
 
-function getHeaders(): Record<string, string> {
+function getHeaders(userGithubToken?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'Rita-Merge-Airlock/1.0',
   };
-  if (process.env.GITHUB_TOKEN?.trim()) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN.trim()}`;
+  const token = userGithubToken?.trim() || process.env.GITHUB_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
   return headers;
 }
 
-export async function fetchGitHubPr(parsed: ParsedPrUrl): Promise<GitHubPrData> {
-  const headers = getHeaders();
+export async function fetchGitHubPr(
+  parsed: ParsedPrUrl,
+  userGithubToken?: string | null
+): Promise<GitHubPrData> {
+  const headers = getHeaders(userGithubToken);
   const prRes = await fetch(
     `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.prNumber}`,
     { headers, signal: AbortSignal.timeout(12000) }

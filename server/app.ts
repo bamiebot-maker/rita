@@ -11,6 +11,7 @@ import {
   deleteSession,
   findUserByEmail,
   getAudit,
+  getDatabaseMode,
   listApiKeysForUser,
   listAudits,
   nextAuditId,
@@ -19,15 +20,20 @@ import {
   saveSession,
   toPublicUser,
   updateUserSettings,
+  upsertGithubUser,
 } from './db.js';
 import {
+  clearOAuthStateCookie,
   clearSessionCookie,
   generateApiKey,
   generateSessionToken,
   hashPassword,
   hashToken,
+  OAUTH_STATE_COOKIE,
+  parseCookie,
   parseCookieToken,
-  resolveRequestUser,
+  resolveRequestAuth,
+  setOAuthStateCookie,
   setSessionCookie,
   verifyPassword,
 } from './auth.js';
@@ -81,37 +87,160 @@ export function createRitaApp() {
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '2mb' }));
 
-  // HEALTH
-  app.get('/api/health', (_req, res) => {
-    const all = listAudits();
-    const health: AirlockHealth = {
-      ok: true,
-      service: 'rita-merge-airlock',
-      githubMode: process.env.GITHUB_TOKEN?.trim() ? 'token' : 'public-api',
-      totals: {
-        all: all.length,
-        readyToMerge: all.filter((a) => a.lane === 'READY_TO_MERGE').length,
-        awaitingDefense: all.filter((a) => a.lane === 'AWAITING_DEFENSE').length,
-        quarantined: all.filter((a) => a.lane === 'QUARANTINED').length,
-        trojansBlocked: all.reduce(
-          (sum, a) => sum + a.findings.filter((f) => f.severity === 'CRITICAL').length,
-          0
-        ),
-        passportsIssued: all.filter((a) => Boolean(a.passport)).length,
-      },
-    };
-    res.json(health);
+  const githubOAuthEnabled = Boolean(
+    process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim()
+  );
+
+  // PUBLIC HEALTH
+  app.get('/api/health', async (_req, res) => {
+    try {
+      const all = await listAudits();
+      const health: AirlockHealth = {
+        ok: true,
+        service: 'rita-merge-airlock',
+        databaseMode: getDatabaseMode(),
+        githubMode: githubOAuthEnabled
+          ? 'oauth-enabled'
+          : process.env.GITHUB_TOKEN?.trim()
+            ? 'token'
+            : 'public-api',
+        githubOAuthEnabled,
+        totals: {
+          all: all.length,
+          readyToMerge: all.filter((a) => a.lane === 'READY_TO_MERGE').length,
+          awaitingDefense: all.filter((a) => a.lane === 'AWAITING_DEFENSE').length,
+          quarantined: all.filter((a) => a.lane === 'QUARANTINED').length,
+          trojansBlocked: all.reduce(
+            (sum, a) => sum + a.findings.filter((f) => f.severity === 'CRITICAL').length,
+            0
+          ),
+          passportsIssued: all.filter((a) => Boolean(a.passport)).length,
+        },
+      };
+      res.json(health);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Health error' });
+    }
   });
 
-  // REAL AUTH ROUTES
-  app.post('/api/auth/register', (req, res) => {
+  // GITHUB OAUTH ROUTES
+  app.get('/api/auth/github', (req, res) => {
+    const clientId = process.env.GITHUB_CLIENT_ID?.trim();
+    if (!clientId || !process.env.GITHUB_CLIENT_SECRET?.trim()) {
+      res.redirect('/login?error=github_oauth_not_configured');
+      return;
+    }
+    const state = crypto.randomBytes(16).toString('hex');
+    setOAuthStateCookie(res, state);
+
+    const proto = req.header('x-forwarded-proto') || (process.env.VERCEL ? 'https' : 'http');
+    const host = req.header('host') || 'rita-mocha.vercel.app';
+    const callbackUrl = `${proto}://${host}/api/auth/github/callback`;
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: callbackUrl,
+      scope: 'read:user user:email',
+      state,
+    });
+    res.redirect(`https://github.com/login/oauth/authorize?${params.toString()}`);
+  });
+
+  app.get('/api/auth/github/callback', async (req, res) => {
+    const code = String(req.query.code || '');
+    const state = String(req.query.state || '');
+    const savedState = parseCookie(req, OAUTH_STATE_COOKIE);
+    clearOAuthStateCookie(res);
+
+    if (!code || !state || !savedState || state !== savedState) {
+      res.redirect('/login?error=invalid_oauth_state');
+      return;
+    }
+
+    const clientId = process.env.GITHUB_CLIENT_ID?.trim();
+    const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      res.redirect('/login?error=github_oauth_not_configured');
+      return;
+    }
+
+    try {
+      const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+        }),
+      });
+      const tokenData = (await tokenRes.json()) as { access_token?: string; error?: string };
+      if (!tokenData.access_token) {
+        res.redirect('/login?error=github_token_exchange_failed');
+        return;
+      }
+
+      const ghHeaders = {
+        Authorization: `Bearer ${tokenData.access_token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Rita-Merge-Airlock/1.0',
+      };
+
+      const userRes = await fetch('https://api.github.com/user', { headers: ghHeaders });
+      const ghUser = (await userRes.json()) as {
+        id: number;
+        login: string;
+        name?: string | null;
+        email?: string | null;
+        avatar_url?: string | null;
+      };
+
+      let email = ghUser.email || '';
+      if (!email) {
+        const emailsRes = await fetch('https://api.github.com/user/emails', { headers: ghHeaders });
+        if (emailsRes.ok) {
+          const emails = (await emailsRes.json()) as Array<{
+            email: string;
+            primary: boolean;
+            verified: boolean;
+          }>;
+          const primary = emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified);
+          email = primary?.email || `${ghUser.login}@users.noreply.github.com`;
+        } else {
+          email = `${ghUser.login}@users.noreply.github.com`;
+        }
+      }
+
+      const dbUser = await upsertGithubUser({
+        githubId: String(ghUser.id),
+        handle: ghUser.login,
+        name: ghUser.name || ghUser.login,
+        email,
+        avatarUrl: ghUser.avatar_url || null,
+        accessToken: tokenData.access_token,
+      });
+
+      const session = generateSessionToken();
+      await saveSession(session.tokenHash, dbUser.id, session.expiresAt);
+      setSessionCookie(res, session.rawToken);
+      res.redirect('/app');
+    } catch {
+      res.redirect('/login?error=github_oauth_failed');
+    }
+  });
+
+  // EMAIL / PASSWORD AUTH ROUTES
+  app.post('/api/auth/register', async (req, res) => {
     const parsed = RegisterSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Please provide name, valid email, and password (8+ chars).' });
       return;
     }
 
-    const existing = findUserByEmail(parsed.data.email);
+    const existing = await findUserByEmail(parsed.data.email);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
       return;
@@ -121,61 +250,65 @@ export function createRitaApp() {
     const id = `usr_${crypto.randomBytes(8).toString('hex')}`;
     const now = new Date().toISOString();
 
-    createUserRow({
+    await createUserRow({
       id,
       name: parsed.data.name,
       email: parsed.data.email.toLowerCase(),
       password_hash: hash,
       password_salt: salt,
       role: 'maintainer',
+      github_id: null,
       github_handle: parsed.data.githubHandle?.replace(/^@/, '') || null,
+      github_avatar_url: null,
+      github_access_token: null,
       defense_threshold: 65,
       created_at: now,
     });
 
     const session = generateSessionToken();
-    saveSession(session.tokenHash, id, session.expiresAt);
+    await saveSession(session.tokenHash, id, session.expiresAt);
     setSessionCookie(res, session.rawToken);
 
-    const created = findUserByEmail(parsed.data.email)!;
+    const created = (await findUserByEmail(parsed.data.email))!;
     res.status(201).json({ user: toPublicUser(created) });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const parsed = LoginSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Please enter a valid email and password.' });
       return;
     }
 
-    const row = findUserByEmail(parsed.data.email);
+    const row = await findUserByEmail(parsed.data.email);
     if (!row || !verifyPassword(parsed.data.password, row.password_hash, row.password_salt)) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
 
     const session = generateSessionToken();
-    saveSession(session.tokenHash, row.id, session.expiresAt);
+    await saveSession(session.tokenHash, row.id, session.expiresAt);
     setSessionCookie(res, session.rawToken);
     res.json({ user: toPublicUser(row) });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const raw = parseCookieToken(req);
-    if (raw) deleteSession(hashToken(raw));
+    if (raw) await deleteSession(hashToken(raw));
     clearSessionCookie(res);
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', (req, res) => {
-    const user = resolveRequestUser(req);
-    res.json({ user });
+  app.get('/api/auth/me', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    res.json({ user: auth?.user ?? null });
   });
 
-  app.patch('/api/settings', (req, res) => {
-    const user = resolveRequestUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'Sign in to update workspace settings.' });
+  // PROTECTED WORKSPACE ROUTES (Strict Auth Required!)
+  app.patch('/api/settings', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
     const parsed = SettingsSchema.safeParse(req.body);
@@ -183,24 +316,23 @@ export function createRitaApp() {
       res.status(400).json({ error: 'Invalid settings payload.' });
       return;
     }
-    const updated = updateUserSettings(user.id, parsed.data);
+    const updated = await updateUserSettings(auth.user.id, parsed.data);
     res.json({ user: updated });
   });
 
-  // DEVELOPER API KEYS (Real SHA-256 hashed keys)
-  app.get('/api/keys', (req, res) => {
-    const user = resolveRequestUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'Sign in to manage API keys.' });
+  app.get('/api/keys', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    res.json({ keys: listApiKeysForUser(user.id) });
+    res.json({ keys: await listApiKeysForUser(auth.user.id) });
   });
 
-  app.post('/api/keys', (req, res) => {
-    const user = resolveRequestUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'Sign in to create an API key.' });
+  app.post('/api/keys', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
     const parsed = CreateKeySchema.safeParse(req.body);
@@ -209,9 +341,9 @@ export function createRitaApp() {
       return;
     }
     const generated = generateApiKey();
-    const record = saveApiKey({
+    const record = await saveApiKey({
       id: `key_${crypto.randomBytes(6).toString('hex')}`,
-      userId: user.id,
+      userId: auth.user.id,
       name: parsed.data.name,
       prefix: generated.prefix,
       keyHash: generated.keyHash,
@@ -219,13 +351,13 @@ export function createRitaApp() {
     res.status(201).json({ key: record, secretOnce: generated.rawKey });
   });
 
-  app.delete('/api/keys/:id', (req, res) => {
-    const user = resolveRequestUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'Sign in to revoke API keys.' });
+  app.delete('/api/keys/:id', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const removed = deleteApiKeyForUser(req.params.id, user.id);
+    const removed = await deleteApiKeyForUser(req.params.id, auth.user.id);
     if (!removed) {
       res.status(404).json({ error: 'API key not found.' });
       return;
@@ -233,13 +365,22 @@ export function createRitaApp() {
     res.json({ ok: true });
   });
 
-  // PR AUDITS & DEFENSE
-  app.get('/api/audits', (_req, res) => {
-    res.json({ audits: listAudits() });
+  app.get('/api/audits', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Sign in to access your Merge Airlock audits.' });
+      return;
+    }
+    res.json({ audits: await listAudits(auth.user.id) });
   });
 
-  app.get('/api/audits/:id', (req, res) => {
-    const audit = getAudit(req.params.id);
+  app.get('/api/audits/:id', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const audit = await getAudit(req.params.id);
     if (!audit) {
       res.status(404).json({ error: `Audit ${req.params.id} not found.` });
       return;
@@ -248,6 +389,12 @@ export function createRitaApp() {
   });
 
   app.post('/api/audits', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Sign in with GitHub or Email to audit Pull Requests.' });
+      return;
+    }
+
     const parsedBody = CreateAuditSchema.safeParse(req.body);
     if (!parsedBody.success) {
       res.status(400).json({ error: 'Invalid Pull Request URL payload.' });
@@ -255,9 +402,9 @@ export function createRitaApp() {
     }
 
     try {
-      const user = resolveRequestUser(req);
       const parsedUrl = parseGitHubPrUrl(parsedBody.data.prUrl);
-      const prData = await fetchGitHubPr(parsedUrl);
+      // Uses the user's real GitHub OAuth token automatically when signed in via GitHub!
+      const prData = await fetchGitHubPr(parsedUrl, auth.githubAccessToken);
 
       if (parsedBody.data.redTeamPatchOverride?.trim()) {
         prData.files = [
@@ -292,8 +439,8 @@ export function createRitaApp() {
 
       const now = new Date().toISOString();
       const audit: PrAudit = {
-        id: nextAuditId(),
-        ownerUserId: user?.id ?? null,
+        id: await nextAuditId(),
+        ownerUserId: auth.user.id,
         prUrl: prData.canonicalUrl,
         repository: prData.repository,
         prNumber: prData.prNumber,
@@ -321,7 +468,7 @@ export function createRitaApp() {
       };
       audit.githubGateComment = buildGateComment(audit);
 
-      saveAudit(audit);
+      await saveAudit(audit);
       res.status(201).json(audit);
     } catch (err) {
       res.status(400).json({
@@ -330,8 +477,14 @@ export function createRitaApp() {
     }
   });
 
-  app.post('/api/audits/:id/defense', (req, res) => {
-    const audit = getAudit(req.params.id);
+  app.post('/api/audits/:id/defense', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const audit = await getAudit(req.params.id);
     if (!audit) {
       res.status(404).json({ error: `Audit ${req.params.id} not found.` });
       return;
@@ -377,12 +530,17 @@ export function createRitaApp() {
     }
 
     audit.githubGateComment = buildGateComment(audit);
-    saveAudit(audit);
+    await saveAudit(audit);
     res.json(audit);
   });
 
-  app.get('/api/audits/:id/receipt', (req, res) => {
-    const audit = getAudit(req.params.id);
+  app.get('/api/audits/:id/receipt', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const audit = await getAudit(req.params.id);
     if (!audit) {
       res.status(404).json({ error: `Audit ${req.params.id} not found.` });
       return;
@@ -394,7 +552,7 @@ export function createRitaApp() {
     });
   });
 
-  // Serve built frontend in production (Express 5 compatible SPA fallback for /app/*, /login, /signup)
+  // SPA fallback
   const distWebDir = path.resolve(process.cwd(), 'dist', 'web');
   if (fs.existsSync(distWebDir)) {
     app.use(express.static(distWebDir));
