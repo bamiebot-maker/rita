@@ -1,0 +1,160 @@
+export interface ParsedPrUrl {
+  owner: string;
+  repo: string;
+  repository: string;
+  prNumber: number;
+  canonicalUrl: string;
+}
+
+export interface PrChangedFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface GitHubPrData {
+  owner: string;
+  repo: string;
+  repository: string;
+  prNumber: number;
+  canonicalUrl: string;
+  title: string;
+  body: string;
+  author: string;
+  authorAvatarUrl: string | null;
+  authorAccountAgeDays: number | null;
+  authorPublicRepos: number | null;
+  headSha: string;
+  state: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  files: PrChangedFile[];
+}
+
+export function parseGitHubPrUrl(rawUrl: string): ParsedPrUrl {
+  const trimmed = rawUrl.trim();
+  const match = trimmed.match(
+    /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i
+  );
+  if (!match) {
+    throw new Error(
+      'Invalid GitHub Pull Request URL. Expected: https://github.com/<owner>/<repo>/pull/<number>'
+    );
+  }
+  const [, owner, repo, numStr] = match;
+  const prNumber = Number.parseInt(numStr, 10);
+  return {
+    owner,
+    repo,
+    repository: `${owner}/${repo}`,
+    prNumber,
+    canonicalUrl: `https://github.com/${owner}/${repo}/pull/${prNumber}`,
+  };
+}
+
+function getHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Rita-Merge-Airlock/1.0',
+  };
+  if (process.env.GITHUB_TOKEN?.trim()) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN.trim()}`;
+  }
+  return headers;
+}
+
+export async function fetchGitHubPr(parsed: ParsedPrUrl): Promise<GitHubPrData> {
+  const headers = getHeaders();
+  const prRes = await fetch(
+    `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.prNumber}`,
+    { headers, signal: AbortSignal.timeout(12000) }
+  );
+
+  if (prRes.status === 404) {
+    throw new Error(`Pull Request ${parsed.repository}#${parsed.prNumber} not found or is private.`);
+  }
+  if (prRes.status === 403) {
+    throw new Error('GitHub API rate limit reached. Add GITHUB_TOKEN in environment variables.');
+  }
+  if (!prRes.ok) {
+    throw new Error(`GitHub API error (${prRes.status}): ${await prRes.text()}`);
+  }
+
+  const prJson = (await prRes.json()) as {
+    title?: string;
+    body?: string | null;
+    state?: string;
+    additions?: number;
+    deletions?: number;
+    changed_files?: number;
+    head?: { sha?: string };
+    user?: { login?: string; avatar_url?: string };
+  };
+
+  const author = prJson.user?.login || 'contributor';
+
+  // Fetch changed files + diffs (up to 30 files)
+  const filesRes = await fetch(
+    `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/pulls/${parsed.prNumber}/files?per_page=30`,
+    { headers, signal: AbortSignal.timeout(12000) }
+  );
+
+  let files: PrChangedFile[] = [];
+  if (filesRes.ok) {
+    const rawFiles = (await filesRes.json()) as Array<{
+      filename?: string;
+      status?: string;
+      additions?: number;
+      deletions?: number;
+      patch?: string;
+    }>;
+    files = rawFiles.map((f) => ({
+      filename: f.filename || 'unknown',
+      status: f.status || 'modified',
+      additions: f.additions || 0,
+      deletions: f.deletions || 0,
+      patch: f.patch || '',
+    }));
+  }
+
+  // Fetch author profile for reputation-farming / account-age telemetry
+  let authorAccountAgeDays: number | null = null;
+  let authorPublicRepos: number | null = null;
+  try {
+    const userRes = await fetch(`https://api.github.com/users/${encodeURIComponent(author)}`, {
+      headers,
+      signal: AbortSignal.timeout(6000),
+    });
+    if (userRes.ok) {
+      const userJson = (await userRes.json()) as { created_at?: string; public_repos?: number };
+      if (userJson.created_at) {
+        const diffMs = Date.now() - new Date(userJson.created_at).getTime();
+        authorAccountAgeDays = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+      }
+      if (typeof userJson.public_repos === 'number') {
+        authorPublicRepos = userJson.public_repos;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
+  return {
+    ...parsed,
+    title: prJson.title || `PR #${parsed.prNumber}`,
+    body: prJson.body || '',
+    author,
+    authorAvatarUrl: prJson.user?.avatar_url || null,
+    authorAccountAgeDays,
+    authorPublicRepos,
+    headSha: prJson.head?.sha || 'unknown',
+    state: prJson.state || 'open',
+    additions: prJson.additions ?? files.reduce((s, f) => s + f.additions, 0),
+    deletions: prJson.deletions ?? files.reduce((s, f) => s + f.deletions, 0),
+    changedFiles: prJson.changed_files ?? files.length,
+    files,
+  };
+}
