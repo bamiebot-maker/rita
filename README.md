@@ -4,6 +4,16 @@
 
 Built for **GenHacks 2026 (AI, Agentic Systems, Cybersecurity, and Dev Tools)** to solve the 2026 open-source AI-slop & merge-security crisis highlighted by OnlyDust's \$18M post-mortem.
 
+**Live Production App:** [https://rita-mocha.vercel.app](https://rita-mocha.vercel.app)
+
+---
+
+## Live Production Screencast
+
+![Rita Live Production Walkthrough](docs/rita-live-demo.gif)
+
+*Recorded live on [rita-mocha.vercel.app](https://rita-mocha.vercel.app): account sign-in → real GitHub PR diff forensics (`vercel/ms#314`) → 90-second Proof-of-Understanding Defense → live `RITA-PASS-...` Merge Passport minting.*
+
 ---
 
 ## What Rita Does
