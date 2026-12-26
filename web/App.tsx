@@ -45,7 +45,17 @@ export default function App() {
       if (hRes.ok) setHealth((await hRes.json()) as AirlockHealth);
       if (aRes.ok) {
         const data = (await aRes.json()) as { audits: PrAudit[] };
-        setAudits(data.audits);
+        setAudits((prev) => {
+          const byId = new Map<string, PrAudit>();
+          for (const item of prev) byId.set(item.id, item);
+          for (const item of data.audits) {
+            const existing = byId.get(item.id);
+            if (!existing || item.updatedAt >= existing.updatedAt) {
+              byId.set(item.id, item);
+            }
+          }
+          return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        });
       }
     } catch {
       // handled gracefully

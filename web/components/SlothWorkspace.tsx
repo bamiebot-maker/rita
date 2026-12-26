@@ -246,7 +246,6 @@ export const SlothWorkspace: React.FC<SlothWorkspaceProps> = ({
       setDefenseActive(false);
       setRedTeamPatch('');
       onNavigate(`/app/pulls/${created.id}`);
-      void onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error');
     } finally {
