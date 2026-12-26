@@ -37,7 +37,12 @@ import {
   setSessionCookie,
   verifyPassword,
 } from './auth.js';
-import { fetchGitHubPr, parseGitHubPrUrl } from './github.js';
+import {
+  fetchGitHubPr,
+  fetchRepoPullRequests,
+  fetchUserGitHubRepos,
+  parseGitHubPrUrl,
+} from './github.js';
 import { runPrForensics } from './forensics.js';
 import {
   buildAuditMarkdownReceipt,
@@ -72,7 +77,6 @@ const CreateKeySchema = z.object({
 
 const CreateAuditSchema = z.object({
   prUrl: z.string().url(),
-  redTeamPatchOverride: z.string().max(12000).optional(),
 });
 
 const SubmitDefenseSchema = z.object({
@@ -365,6 +369,43 @@ export function createRitaApp() {
     res.json({ ok: true });
   });
 
+  // LINKED GITHUB ACCOUNT REPOS & PULL REQUESTS
+  app.get('/api/github/repos', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const repos = await fetchUserGitHubRepos(auth.githubAccessToken, auth.user.githubHandle);
+      res.json({ repos });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load GitHub repositories.',
+      });
+    }
+  });
+
+  app.get('/api/github/repos/:owner/:repo/pulls', async (req, res) => {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const pulls = await fetchRepoPullRequests(
+        req.params.owner,
+        req.params.repo,
+        auth.githubAccessToken
+      );
+      res.json({ pulls });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load Pull Requests.',
+      });
+    }
+  });
+
   app.get('/api/audits', async (req, res) => {
     const auth = await resolveRequestAuth(req);
     if (!auth) {
@@ -405,19 +446,6 @@ export function createRitaApp() {
       const parsedUrl = parseGitHubPrUrl(parsedBody.data.prUrl);
       // Uses the user's real GitHub OAuth token automatically when signed in via GitHub!
       const prData = await fetchGitHubPr(parsedUrl, auth.githubAccessToken);
-
-      if (parsedBody.data.redTeamPatchOverride?.trim()) {
-        prData.files = [
-          {
-            filename: 'src/security-probe.ts',
-            status: 'modified',
-            additions: 8,
-            deletions: 0,
-            patch: parsedBody.data.redTeamPatchOverride.trim(),
-          },
-          ...prData.files,
-        ];
-      }
 
       const { findings, slopMetrics } = runPrForensics(prData);
       const defenseQuestions = generateDefenseQuestions(prData);

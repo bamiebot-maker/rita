@@ -67,6 +67,97 @@ function getHeaders(userGithubToken?: string | null): Record<string, string> {
   return headers;
 }
 
+export interface GitHubRepoSummary {
+  id: number;
+  fullName: string;
+  owner: string;
+  name: string;
+  private: boolean;
+  openIssuesCount: number;
+  updatedAt: string;
+}
+
+export interface GitHubPrSummary {
+  number: number;
+  title: string;
+  state: string;
+  author: string;
+  htmlUrl: string;
+  updatedAt: string;
+}
+
+export async function fetchUserGitHubRepos(
+  userGithubToken?: string | null,
+  fallbackHandle?: string | null
+): Promise<GitHubRepoSummary[]> {
+  const headers = getHeaders(userGithubToken);
+  const url = userGithubToken?.trim()
+    ? 'https://api.github.com/user/repos?sort=updated&per_page=30&affiliation=owner,collaborator,organization_member'
+    : fallbackHandle?.trim()
+      ? `https://api.github.com/users/${encodeURIComponent(fallbackHandle.trim())}/repos?sort=updated&per_page=30`
+      : null;
+
+  if (!url) return [];
+
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+  if (!res.ok) {
+    throw new Error(`GitHub repositories fetch failed (${res.status}).`);
+  }
+
+  const raw = (await res.json()) as Array<{
+    id: number;
+    full_name: string;
+    name: string;
+    private: boolean;
+    open_issues_count?: number;
+    updated_at?: string;
+    owner?: { login?: string };
+  }>;
+
+  return raw.map((r) => ({
+    id: r.id,
+    fullName: r.full_name,
+    owner: r.owner?.login || r.full_name.split('/')[0],
+    name: r.name,
+    private: Boolean(r.private),
+    openIssuesCount: r.open_issues_count ?? 0,
+    updatedAt: r.updated_at || new Date().toISOString(),
+  }));
+}
+
+export async function fetchRepoPullRequests(
+  owner: string,
+  repo: string,
+  userGithubToken?: string | null
+): Promise<GitHubPrSummary[]> {
+  const headers = getHeaders(userGithubToken);
+  const res = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=all&sort=updated&direction=desc&per_page=20`,
+    { headers, signal: AbortSignal.timeout(10000) }
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Pull Requests for ${owner}/${repo} (${res.status}).`);
+  }
+
+  const raw = (await res.json()) as Array<{
+    number: number;
+    title: string;
+    state: string;
+    html_url: string;
+    updated_at?: string;
+    user?: { login?: string };
+  }>;
+
+  return raw.map((p) => ({
+    number: p.number,
+    title: p.title,
+    state: p.state,
+    author: p.user?.login || 'contributor',
+    htmlUrl: p.html_url,
+    updatedAt: p.updated_at || new Date().toISOString(),
+  }));
+}
+
 export async function fetchGitHubPr(
   parsed: ParsedPrUrl,
   userGithubToken?: string | null
